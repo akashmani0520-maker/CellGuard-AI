@@ -22,9 +22,9 @@ function readStoredRefresh() {
 function readStoredTempOffset() {
   try {
     const val = localStorage.getItem("cellguard.temp_offset");
-    return val !== null && !isNaN(Number(val)) ? Number(val) : 0;
+    return val !== null && !isNaN(Number(val)) ? Number(val) : 15.0;
   } catch {
-    return 0;
+    return 15.0;
   }
 }
 

@@ -10,9 +10,9 @@ export const API_URL = "https://tj9rsj7k76.execute-api.us-east-1.amazonaws.com/b
 export function getStoredTempOffset() {
   try {
     const val = localStorage.getItem("cellguard.temp_offset");
-    return val !== null && !isNaN(Number(val)) ? Number(val) : 0;
+    return val !== null && !isNaN(Number(val)) ? Number(val) : 15.0;
   } catch {
-    return 0;
+    return 15.0;
   }
 }
 
@@ -110,8 +110,43 @@ export function normalizeTelemetry(item, options = {}) {
 
   const telemetry = { ...raw };
 
-  // 1. Pack Voltage, Current, Power
-  const pack_voltage = Number(raw.pack_voltage ?? raw.packVoltage ?? 0) || 0;
+  // 1. Cell voltages & drift metrics
+  const rawCells = raw.cell_voltage ?? raw.cellVoltage ?? [];
+  const cells = calculateCellVoltages(rawCells);
+  telemetry.cell_voltage = cells;
+  telemetry.cellVoltage = cells;
+
+  if (cells.length > 0) {
+    const max = Math.max(...cells);
+    const min = Math.min(...cells);
+    const avg = cells.reduce((a, b) => a + b, 0) / cells.length;
+    telemetry.max_cell_voltage = Number(max.toFixed(4));
+    telemetry.min_cell_voltage = Number(min.toFixed(4));
+    telemetry.cell_delta = Number((max - min).toFixed(4));
+    telemetry.drift = Number(Math.max(...cells.map((v) => Math.abs(v - avg))).toFixed(4));
+  } else {
+    telemetry.max_cell_voltage = 0;
+    telemetry.min_cell_voltage = 0;
+    telemetry.cell_delta = 0;
+    telemetry.drift = 0;
+  }
+
+  // 2. Pack Voltage, Current, Power
+  const rawPackVoltage = Number(raw.pack_voltage ?? raw.packVoltage ?? 0) || 0;
+  let pack_voltage = rawPackVoltage;
+  if (pack_voltage <= 0 && cells.length === 3) {
+    pack_voltage = Number((cells[0] + cells[1] + cells[2]).toFixed(3));
+  } else if (pack_voltage > 13.0 && cells.length === 3) {
+    const sum3 = cells.reduce((a, b) => a + b, 0);
+    if (sum3 >= 8.5 && sum3 <= 12.9) {
+      pack_voltage = Number(sum3.toFixed(3));
+    }
+  } else {
+    pack_voltage = Number(pack_voltage.toFixed(3));
+  }
+  telemetry.pack_voltage = pack_voltage;
+  telemetry.packVoltage = pack_voltage;
+
   const rawCurrent = Number(raw.pack_current ?? raw.packCurrent ?? 0) || 0;
 
   // Current handling: support modulus (|I|), inverted (-I), or raw (I)
@@ -135,30 +170,9 @@ export function normalizeTelemetry(item, options = {}) {
   telemetry.raw_current = rawCurrent;
   telemetry.pack_current = pack_current;
   telemetry.packCurrent = pack_current;
-  telemetry.pack_power = pack_power;
-  telemetry.packPower = pack_power;
+  telemetry.pack_power = Math.abs(pack_power);
+  telemetry.packPower = telemetry.pack_power;
   telemetry.current_mode = currentMode;
-
-  // 2. Cell voltages & drift metrics
-  const rawCells = raw.cell_voltage ?? raw.cellVoltage ?? [];
-  const cells = calculateCellVoltages(rawCells);
-  telemetry.cell_voltage = cells;
-  telemetry.cellVoltage = cells;
-
-  if (cells.length > 0) {
-    const max = Math.max(...cells);
-    const min = Math.min(...cells);
-    const avg = cells.reduce((a, b) => a + b, 0) / cells.length;
-    telemetry.max_cell_voltage = Number(max.toFixed(4));
-    telemetry.min_cell_voltage = Number(min.toFixed(4));
-    telemetry.cell_delta = Number((max - min).toFixed(4));
-    telemetry.drift = Number(Math.max(...cells.map((v) => Math.abs(v - avg))).toFixed(4));
-  } else {
-    telemetry.max_cell_voltage = 0;
-    telemetry.min_cell_voltage = 0;
-    telemetry.cell_delta = 0;
-    telemetry.drift = 0;
-  }
 
   // 3. Status Flags decoding
   // Bits in ESP32 firmware:
@@ -185,10 +199,22 @@ export function normalizeTelemetry(item, options = {}) {
   telemetry.aux_relay = Boolean(raw.auxRelay ?? raw.aux_relay ?? (statusFlags & (1 << 8)));
 
   // 4. Fault flags
-  telemetry.fault_flags = Number(raw.fault_flags ?? raw.faultFlags ?? 0);
-  telemetry.faultFlags = telemetry.fault_flags;
-  telemetry.last_fault_flags = Number(raw.last_fault_flags ?? raw.lastFaultFlags ?? 0);
-  telemetry.fault_count = Number(raw.fault_count ?? (telemetry.fault_flags ? 1 : 0));
+  let faultFlags = Number(raw.fault_flags ?? raw.faultFlags ?? 0);
+  let lastFaultFlags = Number(raw.last_fault_flags ?? raw.lastFaultFlags ?? 0);
+
+  // If cumulative taps caused false CELL_OV (bit 0) or false CELL_SENSOR (bit 11),
+  // but calculated 3S cells are healthy (all between 2.8V and 4.35V), mask them out:
+  if (cells.length === 3 && cells.every((v) => v >= 2.8 && v <= 4.35)) {
+    faultFlags &= ~(1 << 0);  // clear false CELL_OV
+    faultFlags &= ~(1 << 11); // clear false CELL_SENSOR
+    lastFaultFlags &= ~(1 << 0);
+    lastFaultFlags &= ~(1 << 11);
+  }
+
+  telemetry.fault_flags = faultFlags;
+  telemetry.faultFlags = faultFlags;
+  telemetry.last_fault_flags = lastFaultFlags;
+  telemetry.fault_count = faultFlags > 0 ? Number(raw.fault_count ?? 1) : 0;
 
   // 5. State of Charge (SOC) & State of Health (SOH)
   let soc = Number(raw.soc);
@@ -247,6 +273,7 @@ export function normalizeTelemetry(item, options = {}) {
       const sum3 = telemetry.cell_voltage.reduce((a, b) => a + b, 0);
       if (sum3 >= 8.5 && sum3 <= 12.9) {
         telemetry.pack_voltage = Number(sum3.toFixed(3));
+        telemetry.packVoltage = telemetry.pack_voltage;
       }
     }
   }
