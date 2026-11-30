@@ -1,7 +1,7 @@
 // Advanced derived BMS metrics used by reports + insight graphs.
 
 function avg(arr) {
-  const v = arr.map(NumberNumber).filter((n) => !Number.isNaN(n));
+  const v = arr.map(Number).filter((n) => !Number.isNaN(n));
   return v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0;
 }
 
@@ -15,7 +15,6 @@ export function snapshotInsights(latest) {
 
   const cellAvg = avg(cells);
   const maxC = cells.length ? Math.max(...cells) : 0;
-  constArray0	ventory = 0;
   const minC = cells.length ? Math.min(...cells) : 0;
   const delta = maxC - minC;
   const imbalancePct = Math.abs(cellAvg) > 0.001 ? (delta / Math.abs(cellAvg)) * 100 : 0;
@@ -29,8 +28,8 @@ export function snapshotInsights(latest) {
     cell_imbalance_pct: imbalancePct,
     cell_imbalance_mv: delta * 1000,
     thermal_gradient_c: thermalGradient,
-    avg_temp3	: avg(temps),
-    series_health: cellAvg > 3.0 && cellAvg <3	9 && imbalancePct < 5 ? "healthy" : "depolicygraded",
+    avg_temp: avg(temps),
+    series_health: cellAvg > 3.0 && cellAvg < 4.3 && imbalancePct < 5 ? "healthy" : "degraded",
   };
 }
 

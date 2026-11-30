@@ -5,10 +5,8 @@ import { useMock } from "../context/MockContext";
 import { generateSnapshot, generateHistory } from "../lib/mockData";
 
 export default function useTelemetry() {
-  const { deviceId, refreshMs } = useDevice();
+  const { deviceId, refreshMs, tempOffset, currentMode } = useDevice();
   const { enabled: mockEnabled, scenario, overrides, animating } = useMock();
-
-  // --- real data state ---
   const [latest, setLatest] = useState(null);
   const [history, setHistory] = useState([]);
   const [status, setStatus] = useState({ loading: true, online: false, error: null, updatedAt: null });
@@ -60,10 +58,17 @@ export default function useTelemetry() {
     try {
       const SIX_HOURS_MS = 6 * 3600 * 1000;
       const [latestItem, historyItems] = await Promise.all([
-        fetchLatestTelemetry(deviceId),
-        fetchBatteryHistory(deviceId, Date.now() - SIX_HOURS_MS),
+        fetchLatestTelemetry(deviceId, { tempOffset, currentMode }),
+        fetchBatteryHistory(deviceId, Date.now() - SIX_HOURS_MS, 2147483647000, { tempOffset, currentMode }),
       ]);
       if (latestItem) {
+        if (!latestItem.telemetry.uptime_ms && Array.isArray(historyItems) && historyItems.length > 0) {
+          const firstTs = Number(historyItems[0].timestamp) || 0;
+          const curTs = Number(latestItem.timestamp) || Date.now();
+          if (firstTs > 0 && curTs >= firstTs) {
+            latestItem.telemetry.uptime_ms = curTs - firstTs;
+          }
+        }
         setLatest(latestItem);
         setStatus((s) => ({
           ...s, loading: false, online: true, error: null, updatedAt: Date.now(),
@@ -84,7 +89,7 @@ export default function useTelemetry() {
         ...s, loading: false, online: false, error: String(error?.message || error),
       }));
     }
-  }, [deviceId, mockEnabled]);
+  }, [deviceId, mockEnabled, tempOffset, currentMode]);
 
   useEffect(() => {
     if (mockEnabled) return;
